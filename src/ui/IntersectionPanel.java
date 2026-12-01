@@ -15,9 +15,15 @@ import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.FontMetrics;
+import java.awt.GradientPaint;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
+import java.awt.geom.AffineTransform;
+import java.awt.geom.Ellipse2D;
+import java.awt.geom.Line2D;
+import java.awt.geom.Rectangle2D;
+import java.awt.geom.RoundRectangle2D;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
@@ -245,7 +251,7 @@ public class IntersectionPanel extends JPanel {
             int vw = getVehicleBreadth(v);
             int vh = getVehicleLength(v);
             int drawY = (dirSign < 0) ? (cursorY - vh) : cursorY;
-            drawVehicleBox(g2, v, centerX - vw / 2, drawY, vw, vh);
+            drawVehicleBox(g2, direction, v, centerX - vw / 2, drawY, vw, vh);
             cursorY += dirSign * (vh + 7);
         }
 
@@ -266,7 +272,7 @@ public class IntersectionPanel extends JPanel {
             int vw = getVehicleLength(v);
             int vh = getVehicleBreadth(v);
             int drawX = (dirSign < 0) ? (cursorX - vw) : cursorX;
-            drawVehicleBox(g2, v, drawX, centerY - vh / 2, vw, vh);
+            drawVehicleBox(g2, direction, v, drawX, centerY - vh / 2, vw, vh);
             cursorX += dirSign * (vw + 7);
         }
 
@@ -297,38 +303,259 @@ public class IntersectionPanel extends JPanel {
         return 26;
     }
 
-    private void drawVehicleBox(Graphics2D g2, Vehicle v, int x, int y, int width, int height) {
-        Color fill = COLOR_CAR;
-        String label = "CAR";
+    /**
+     * Menggambar kendaraan sebagai ikon vektor (tampak atas) menggunakan Graphics2D.
+     * Kendaraan digambar pada sistem koordinat lokal (depan = sumbu +X) lalu diputar
+     * sesuai arah laju jalur agar selalu menghadap ke persimpangan.
+     */
+    private void drawVehicleBox(Graphics2D g2, Direction direction, Vehicle v, int x, int y, int width, int height) {
+        // Bayangan lembut di bawah kendaraan
+        boolean isMotorcycle = v instanceof RegularVehicle
+                && "MOTORCYCLE".equals(((RegularVehicle) v).getCategory());
+        g2.setColor(new Color(0, 0, 0, 55));
+        if (isMotorcycle) {
+            g2.fillOval(x + 4, y + 5, width - 6, height - 8);
+        } else {
+            g2.fillRoundRect(x + 2, y + 3, width, height, 8, 8);
+        }
+
+        AffineTransform original = g2.getTransform();
+        g2.translate(x + width / 2.0, y + height / 2.0);
+        g2.rotate(headingAngle(direction));
+
+        double len = Math.max(width, height);
+        double br = Math.min(width, height);
 
         if (v instanceof EmergencyVehicle) {
-            fill = COLOR_EMERGENCY;
-            String type = ((EmergencyVehicle) v).getEmergencyType();
-            label = type.startsWith("FIRE") ? "DMK" : "AMB";
+            EmergencyVehicle ev = (EmergencyVehicle) v;
+            String type = ev.getEmergencyType();
+            if (type.startsWith("FIRE")) {
+                drawFireTruck(g2, len, br, ev.isEmergency());
+            } else if (type.startsWith("POLICE")) {
+                drawPoliceCar(g2, len, br, ev.isEmergency());
+            } else {
+                drawAmbulance(g2, len, br, ev.isEmergency());
+            }
         } else if (v instanceof RegularVehicle) {
             String cat = ((RegularVehicle) v).getCategory();
             if ("MOTORCYCLE".equals(cat)) {
-                fill = COLOR_MOTOR;
-                label = "MTR";
+                drawMotorcycle(g2, len, br);
             } else if ("TRUCK".equals(cat)) {
-                fill = COLOR_TRUCK;
-                label = "TRK";
+                drawTruck(g2, len, br);
+            } else {
+                drawCar(g2, len, br, COLOR_CAR);
             }
+        } else {
+            drawCar(g2, len, br, COLOR_CAR);
         }
 
-        g2.setColor(fill);
-        g2.fillRoundRect(x, y, width, height, 6, 6);
+        g2.setTransform(original);
+    }
 
-        g2.setColor(v.isEmergency() ? Color.WHITE : new Color(15, 23, 42, 160));
-        g2.setStroke(new BasicStroke(v.isEmergency() ? 2f : 1.2f));
-        g2.drawRoundRect(x, y, width, height, 6, 6);
+    private double headingAngle(Direction direction) {
+        switch (direction) {
+            case NORTH:
+                return Math.PI / 2;      // datang dari atas, menghadap ke bawah
+            case SOUTH:
+                return -Math.PI / 2;     // datang dari bawah, menghadap ke atas
+            case EAST:
+                return Math.PI;          // datang dari kanan, menghadap ke kiri
+            case WEST:
+            default:
+                return 0;                // datang dari kiri, menghadap ke kanan
+        }
+    }
 
-        g2.setColor(Color.WHITE);
-        g2.setFont(new Font("SansSerif", Font.BOLD, 9));
-        FontMetrics fm = g2.getFontMetrics();
-        int tx = x + (width - fm.stringWidth(label)) / 2;
-        int ty = y + (height + fm.getAscent() - fm.getDescent()) / 2;
-        g2.drawString(label, tx, ty);
+    private Color lighten(Color c, double f) {
+        return new Color(
+                Math.min(255, (int) (c.getRed() + (255 - c.getRed()) * f)),
+                Math.min(255, (int) (c.getGreen() + (255 - c.getGreen()) * f)),
+                Math.min(255, (int) (c.getBlue() + (255 - c.getBlue()) * f)));
+    }
+
+    private Color darken(Color c, double f) {
+        return new Color((int) (c.getRed() * f), (int) (c.getGreen() * f), (int) (c.getBlue() * f));
+    }
+
+    private void fillBody(Graphics2D g2, double x, double w, double bh, Color base, Color outline,
+                          float outlineWidth, double arc) {
+        RoundRectangle2D body = new RoundRectangle2D.Double(x, -bh, w, 2 * bh, arc, arc);
+        g2.setPaint(new GradientPaint(0f, (float) -bh, lighten(base, 0.28), 0f, (float) bh, base));
+        g2.fill(body);
+        g2.setColor(outline);
+        g2.setStroke(new BasicStroke(outlineWidth));
+        g2.draw(body);
+    }
+
+    private void drawWheelPair(Graphics2D g2, double cx, double bh, double wheelLength) {
+        g2.setColor(new Color(17, 24, 39));
+        g2.fill(new RoundRectangle2D.Double(cx - wheelLength / 2, -bh - 2, wheelLength, 4, 2, 2));
+        g2.fill(new RoundRectangle2D.Double(cx - wheelLength / 2, bh - 2, wheelLength, 4, 2, 2));
+    }
+
+    private void fillGlass(Graphics2D g2, double x, double y, double w, double h) {
+        g2.setColor(new Color(186, 224, 250));
+        g2.fill(new RoundRectangle2D.Double(x, y, w, h, 3, 3));
+    }
+
+    private void drawLamps(Graphics2D g2, double len, double bh) {
+        g2.setColor(new Color(254, 240, 138));
+        g2.fill(new Rectangle2D.Double(len / 2 - 3.5, -bh + 2, 3, 4));
+        g2.fill(new Rectangle2D.Double(len / 2 - 3.5, bh - 6, 3, 4));
+        g2.setColor(new Color(239, 68, 68));
+        g2.fill(new Rectangle2D.Double(-len / 2 + 0.5, -bh + 2, 2.5, 4));
+        g2.fill(new Rectangle2D.Double(-len / 2 + 0.5, bh - 6, 2.5, 4));
+    }
+
+    private void drawCar(Graphics2D g2, double len, double br, Color base) {
+        double bh = br / 2 - 2;
+        drawWheelPair(g2, -len * 0.28, bh, 8);
+        drawWheelPair(g2, len * 0.28, bh, 8);
+        fillBody(g2, -len / 2, len, bh, base, darken(base, 0.55), 1.2f, 10);
+
+        g2.setColor(darken(base, 0.80));
+        g2.fill(new RoundRectangle2D.Double(-len * 0.20, -bh + 3, len * 0.36, 2 * bh - 6, 5, 5));
+        fillGlass(g2, len * 0.16, -bh + 4, len * 0.14, 2 * bh - 8);
+        fillGlass(g2, -len * 0.30, -bh + 5, len * 0.09, 2 * bh - 10);
+        drawLamps(g2, len, bh);
+    }
+
+    private void drawMotorcycle(Graphics2D g2, double len, double br) {
+        // Roda depan dan belakang
+        g2.setColor(new Color(17, 24, 39));
+        g2.fill(new RoundRectangle2D.Double(-len * 0.30 - 4.5, -1.8, 9, 3.6, 3, 3));
+        g2.fill(new RoundRectangle2D.Double(len * 0.34 - 4.5, -1.8, 9, 3.6, 3, 3));
+
+        // Rangka
+        g2.setColor(new Color(100, 116, 139));
+        g2.setStroke(new BasicStroke(2f));
+        g2.draw(new Line2D.Double(-len * 0.30, 0, len * 0.34, 0));
+
+        // Lengan pengendara dan stang
+        g2.setColor(darken(COLOR_MOTOR, 0.7));
+        g2.setStroke(new BasicStroke(2f));
+        g2.draw(new Line2D.Double(len * 0.02, -5, len * 0.26, -7.5));
+        g2.draw(new Line2D.Double(len * 0.02, 5, len * 0.26, 7.5));
+        g2.setColor(new Color(30, 41, 59));
+        g2.setStroke(new BasicStroke(2.4f));
+        g2.draw(new Line2D.Double(len * 0.26, -8.5, len * 0.26, 8.5));
+
+        // Badan pengendara
+        Ellipse2D torso = new Ellipse2D.Double(-len * 0.04 - 4.5, -7, 9, 14);
+        g2.setPaint(new GradientPaint(0f, -7f, lighten(COLOR_MOTOR, 0.3), 0f, 7f, COLOR_MOTOR));
+        g2.fill(torso);
+        g2.setColor(darken(COLOR_MOTOR, 0.55));
+        g2.setStroke(new BasicStroke(1.1f));
+        g2.draw(torso);
+
+        // Helm
+        g2.setColor(new Color(15, 23, 42));
+        g2.fill(new Ellipse2D.Double(len * 0.06 - 3.5, -3.5, 7, 7));
+        g2.setColor(new Color(255, 255, 255, 170));
+        g2.fill(new Ellipse2D.Double(len * 0.06 - 0.5, -2.4, 2.2, 2.2));
+
+        // Lampu depan dan belakang
+        g2.setColor(new Color(254, 240, 138));
+        g2.fill(new Rectangle2D.Double(len / 2 - 2.5, -1.5, 2.5, 3));
+        g2.setColor(new Color(239, 68, 68));
+        g2.fill(new Rectangle2D.Double(-len / 2, -1.5, 2, 3));
+    }
+
+    private void drawTruck(Graphics2D g2, double len, double br) {
+        double bh = br / 2 - 2;
+        drawWheelPair(g2, -len * 0.36, bh, 8);
+        drawWheelPair(g2, -len * 0.18, bh, 8);
+        drawWheelPair(g2, len * 0.34, bh, 8);
+
+        // Bak muatan
+        Color cargo = lighten(COLOR_TRUCK, 0.45);
+        fillBody(g2, -len / 2, len * 0.62, bh, cargo, darken(COLOR_TRUCK, 0.55), 1.2f, 4);
+        g2.setColor(darken(cargo, 0.78));
+        g2.setStroke(new BasicStroke(1f));
+        for (double px = -len * 0.36; px < len * 0.10; px += len * 0.15) {
+            g2.draw(new Line2D.Double(px, -bh + 2, px, bh - 2));
+        }
+
+        // Kabin
+        fillBody(g2, len * 0.14, len * 0.36, bh - 1, COLOR_TRUCK, darken(COLOR_TRUCK, 0.55), 1.2f, 7);
+        g2.setColor(darken(COLOR_TRUCK, 0.80));
+        g2.fill(new RoundRectangle2D.Double(len * 0.16, -bh + 3.5, len * 0.16, 2 * bh - 7, 4, 4));
+        fillGlass(g2, len * 0.34, -bh + 4, len * 0.10, 2 * bh - 8);
+        drawLamps(g2, len, bh - 1);
+    }
+
+    private void drawLightBar(Graphics2D g2, double x, double bh, boolean active) {
+        boolean phase = (System.currentTimeMillis() / 350) % 2 == 0;
+        Color redLamp = active ? (phase ? new Color(255, 60, 60) : new Color(130, 30, 30)) : new Color(120, 120, 120);
+        Color blueLamp = active ? (phase ? new Color(30, 50, 110) : new Color(70, 140, 255)) : new Color(100, 100, 100);
+
+        if (active) {
+            g2.setColor(phase ? new Color(255, 60, 60, 70) : new Color(70, 140, 255, 70));
+            double haloY = phase ? -bh * 0.5 : bh * 0.5;
+            g2.fill(new Ellipse2D.Double(x + 1.5 - 8, haloY - 8, 16, 16));
+        }
+
+        double h = bh - 3;
+        g2.setColor(redLamp);
+        g2.fill(new Rectangle2D.Double(x, -h, 3.5, h));
+        g2.setColor(blueLamp);
+        g2.fill(new Rectangle2D.Double(x, 0, 3.5, h));
+        g2.setColor(new Color(15, 23, 42, 200));
+        g2.setStroke(new BasicStroke(0.8f));
+        g2.draw(new Rectangle2D.Double(x, -h, 3.5, 2 * h));
+    }
+
+    private void drawAmbulance(Graphics2D g2, double len, double br, boolean sirenActive) {
+        double bh = br / 2 - 2;
+        drawWheelPair(g2, -len * 0.28, bh, 8);
+        drawWheelPair(g2, len * 0.28, bh, 8);
+        fillBody(g2, -len / 2, len, bh, new Color(248, 250, 252), COLOR_EMERGENCY, 1.8f, 8);
+
+        // Atap ruang pasien dengan palang merah
+        g2.setColor(new Color(226, 232, 240));
+        g2.fill(new RoundRectangle2D.Double(-len * 0.44, -bh + 3, len * 0.50, 2 * bh - 6, 4, 4));
+        g2.setColor(COLOR_EMERGENCY);
+        g2.fill(new Rectangle2D.Double(-len * 0.19 - 4.5, -1.5, 9, 3));
+        g2.fill(new Rectangle2D.Double(-len * 0.19 - 1.5, -4.5, 3, 9));
+
+        fillGlass(g2, len * 0.18, -bh + 4, len * 0.13, 2 * bh - 8);
+        drawLightBar(g2, len * 0.08, bh, sirenActive);
+        drawLamps(g2, len, bh);
+    }
+
+    private void drawFireTruck(Graphics2D g2, double len, double br, boolean sirenActive) {
+        double bh = br / 2 - 2;
+        drawWheelPair(g2, -len * 0.28, bh, 8);
+        drawWheelPair(g2, len * 0.28, bh, 8);
+        fillBody(g2, -len / 2, len, bh, new Color(210, 32, 32), Color.WHITE, 1.6f, 8);
+
+        // Tangga di bagian atas
+        g2.setColor(new Color(226, 232, 240));
+        g2.setStroke(new BasicStroke(1.8f));
+        g2.draw(new Line2D.Double(-len * 0.44, -3.5, len * 0.04, -3.5));
+        g2.draw(new Line2D.Double(-len * 0.44, 3.5, len * 0.04, 3.5));
+        g2.setStroke(new BasicStroke(1f));
+        for (double px = -len * 0.42; px <= len * 0.03; px += 3.6) {
+            g2.draw(new Line2D.Double(px, -3.5, px, 3.5));
+        }
+
+        fillGlass(g2, len * 0.18, -bh + 4, len * 0.13, 2 * bh - 8);
+        drawLightBar(g2, len * 0.08, bh, sirenActive);
+        drawLamps(g2, len, bh);
+    }
+
+    private void drawPoliceCar(Graphics2D g2, double len, double br, boolean sirenActive) {
+        double bh = br / 2 - 2;
+        drawWheelPair(g2, -len * 0.28, bh, 8);
+        drawWheelPair(g2, len * 0.28, bh, 8);
+        fillBody(g2, -len / 2, len, bh, new Color(30, 64, 175), Color.WHITE, 1.6f, 10);
+
+        g2.setColor(new Color(241, 245, 249));
+        g2.fill(new RoundRectangle2D.Double(-len * 0.12, -bh + 1.5, len * 0.26, 2 * bh - 3, 3, 3));
+        fillGlass(g2, len * 0.16, -bh + 4, len * 0.14, 2 * bh - 8);
+        fillGlass(g2, -len * 0.30, -bh + 5, len * 0.09, 2 * bh - 10);
+        drawLightBar(g2, -len * 0.04, bh, sirenActive);
+        drawLamps(g2, len, bh);
     }
 
     private void drawOverflowBadge(Graphics2D g2, String text, int x, int y) {
@@ -372,10 +599,10 @@ public class IntersectionPanel extends JPanel {
         g2.setStroke(new BasicStroke(1f));
         g2.drawRoundRect(x, y, barW, barH, 8, 8);
 
-        drawLegendItem(g2, COLOR_MOTOR, "MTR (0.5)", x + 12, y + 7);
-        drawLegendItem(g2, COLOR_CAR, "CAR (1.0)", x + 98, y + 7);
-        drawLegendItem(g2, COLOR_TRUCK, "TRK (2.0)", x + 184, y + 7);
-        drawLegendItem(g2, COLOR_EMERGENCY, "DARURAT", x + 270, y + 7);
+        drawLegendItem(g2, COLOR_MOTOR, "Motor (0.5)", x + 12, y + 7);
+        drawLegendItem(g2, COLOR_CAR, "Mobil (1.0)", x + 98, y + 7);
+        drawLegendItem(g2, COLOR_TRUCK, "Truk (2.0)", x + 184, y + 7);
+        drawLegendItem(g2, COLOR_EMERGENCY, "Darurat (1.5)", x + 270, y + 7);
     }
 
     private void drawLegendItem(Graphics2D g2, Color color, String label, int x, int y) {
